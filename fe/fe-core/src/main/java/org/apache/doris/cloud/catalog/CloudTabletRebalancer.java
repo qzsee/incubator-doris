@@ -539,6 +539,7 @@ public class CloudTabletRebalancer extends MasterDaemon {
             return;
         }
 
+        holdBeforeRebalanceForDebug();
         LOG.info("cloud tablet rebalance begin");
         CloudTabletRebalancerMetrics.Round metricRound = rebalancerMetrics.startRound();
         currentRoundTabletScanCount = 0L;
@@ -548,12 +549,17 @@ public class CloudTabletRebalancer extends MasterDaemon {
             globalBalanceTypeEnum = BalanceTypeEnum.getCloudWarmUpForRebalanceTypeEnum();
 
             buildClusterToBackendMap();
-            if (!completeRouteInfo()) {
+            start = System.currentTimeMillis();
+            boolean b = completeRouteInfo();
+            LOG.info("[shi] completeRouteInfo cost: {} ms", (System.currentTimeMillis() - start));
+            if (!b) {
                 return;
             }
 
             try {
+                start = System.currentTimeMillis();
                 statRouteInfo();
+                LOG.info("[shi] statRouteInfo cost: {} ms", (System.currentTimeMillis() - start));
                 boolean migrated = migrateTabletsForSmoothUpgrade();
                 if (migrated) {
                     statRouteInfo();
@@ -561,7 +567,9 @@ public class CloudTabletRebalancer extends MasterDaemon {
 
                 indexBalanced = true;
                 tableBalanced = true;
+                start = System.currentTimeMillis();
                 performBalancing();
+                LOG.info("[shi] performBalancing cost: {} ms", (System.currentTimeMillis() - start));
             } finally {
                 releaseSchedulingIndexes();
             }
@@ -588,6 +596,29 @@ public class CloudTabletRebalancer extends MasterDaemon {
         } finally {
             rebalancerMetrics.finishRound(metricRound, currentRoundTabletScanCount);
         }
+    }
+
+    /**
+     * Test only: hold the rebalancer thread before a round starts, until the debug point is added.
+     *
+     * curl -X POST "http://fe:8030/api/debug_point/add/CloudTabletRebalancer.holdBeforeRebalance"
+     * curl -X POST "http://fe:8030/api/debug_point/remove/CloudTabletRebalancer.holdBeforeRebalance"
+     */
+    private void holdBeforeRebalanceForDebug() {
+        final String debugPointName = "CloudTabletRebalancer.holdBeforeRebalance";
+        if (DebugPointUtil.isEnable(debugPointName)) {
+            return;
+        }
+        LOG.info("debug point {} is not enabled, hold the rebalancer until it is added", debugPointName);
+        while (!DebugPointUtil.isEnable(debugPointName)) {
+            try {
+                Thread.sleep(1000L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        LOG.info("debug point {} enabled, continue to rebalance", debugPointName);
     }
 
     private void buildClusterToBackendMap() {
